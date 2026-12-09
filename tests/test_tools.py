@@ -149,3 +149,179 @@ def test_search_top_k_bounds(ctx):
 
 def test_weather_strips_city_suffix(ctx):
     assert "成都" in WeatherTool().run(ctx, {"city": "成都市"})
+
+
+# ---------- read_docs ----------
+
+def _docs_tool(tmp_path):
+    """搭一个隔离的 docs 目录，不碰项目真实 docs/。"""
+    from miniagent.tools.read_docs import ReadDocsTool
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "guide.md").write_text("# 指南\n\n这是正文第一条。", encoding="utf-8")
+    (docs / "note.txt").write_text("纯文本笔记", encoding="utf-8")
+    (docs / ".env").write_text("LLM_API_KEY=sk-should-never-be-readable", encoding="utf-8")
+    return ReadDocsTool(docs)
+
+
+def test_read_docs_normal(ctx, tmp_path):
+    out = _docs_tool(tmp_path).run(ctx, {"doc": "guide.md"})
+    assert "这是正文第一条" in out
+    assert out.startswith("【guide.md】")
+
+
+def test_read_docs_auto_md_suffix(ctx, tmp_path):
+    """模型常省略后缀，应自动补 .md 而不是报"找不到"。"""
+    out = _docs_tool(tmp_path).run(ctx, {"doc": "guide"})
+    assert "这是正文第一条" in out
+
+
+def test_read_docs_txt_allowed(ctx, tmp_path):
+    assert "纯文本笔记" in _docs_tool(tmp_path).run(ctx, {"doc": "note.txt"})
+
+
+def test_read_docs_no_arg_lists_files(ctx, tmp_path):
+    out = _docs_tool(tmp_path).run(ctx, {})
+    assert "guide.md" in out and "note.txt" in out
+    # .env 不在白名单里，绝不能出现在可用列表
+    assert ".env" not in out
+
+
+def test_read_docs_missing_returns_candidates(ctx, tmp_path):
+    """读不到时应回可用列表帮模型自愈，而不是一句干巴巴的报错。"""
+    out = _docs_tool(tmp_path).run(ctx, {"doc": "不存在.md"})
+    assert "没有找到" in out
+    assert "guide.md" in out
+
+
+def test_read_docs_blocks_path_traversal(ctx, tmp_path):
+    """../ 跳出 docs 目录后指向 .env：必须拒绝，且不能泄漏内容。
+
+    注意：resolver 会先补 .md 再 resolve，所以这里显式写后缀。
+    """
+    # 在 docs 的上级放一个敏感文件，模拟真实 .env
+    (tmp_path / "secret.md").write_text("TOP_SECRET", encoding="utf-8")
+    out = _docs_tool(tmp_path).run(ctx, {"doc": "../secret.md"})
+    assert "TOP_SECRET" not in out
+    assert "没有找到" in out
+
+
+def test_read_docs_blocks_absolute_path(ctx, tmp_path):
+    target = tmp_path / "outside.md"
+    target.write_text("ABSOLUTE_LEAK", encoding="utf-8")
+    out = _docs_tool(tmp_path).run(ctx, {"doc": str(target)})
+    assert "ABSOLUTE_LEAK" not in out
+
+
+def test_read_docs_rejects_sensitive_suffix(ctx, tmp_path):
+    """docs 里真放了 .env 也必须拒绝——后缀白名单是第二道闸。"""
+    out = _docs_tool(tmp_path).run(ctx, {"doc": ".env"})
+    assert "sk-should-never-be-readable" not in out
+    assert "拒绝读取" in out
+
+
+def test_read_docs_truncates(ctx, tmp_path):
+    from miniagent.tools.read_docs import ReadDocsTool
+
+    docs = tmp_path / "big"
+    docs.mkdir()
+    (docs / "long.md").write_text("字" * 5000, encoding="utf-8")
+    out = ReadDocsTool(docs).run(ctx, {"doc": "long.md", "max_chars": 300})
+    assert "已截断" in out
+    assert len(out) < 800
+
+
+def test_read_docs_missing_dir_does_not_crash(ctx, tmp_path):
+    from miniagent.tools.read_docs import ReadDocsTool
+
+    out = ReadDocsTool(tmp_path / "nowhere").run(ctx, {"doc": "x.md"})
+    assert "没有找到" in out
+
+
+# ---------- read_docs ----------
+
+def _docs_tool(tmp_path):
+    """搭一个隔离的 docs 目录，不碰项目真实 docs/。"""
+    from miniagent.tools.read_docs import ReadDocsTool
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "guide.md").write_text("# 指南\n\n这是正文第一条。", encoding="utf-8")
+    (docs / "note.txt").write_text("纯文本笔记", encoding="utf-8")
+    (docs / ".env").write_text("LLM_API_KEY=sk-should-never-be-readable", encoding="utf-8")
+    return ReadDocsTool(docs)
+
+
+def test_read_docs_normal(ctx, tmp_path):
+    out = _docs_tool(tmp_path).run(ctx, {"doc": "guide.md"})
+    assert "这是正文第一条" in out
+    assert out.startswith("【guide.md】")
+
+
+def test_read_docs_auto_md_suffix(ctx, tmp_path):
+    """模型常省略后缀，应自动补 .md 而不是报"找不到"。"""
+    out = _docs_tool(tmp_path).run(ctx, {"doc": "guide"})
+    assert "这是正文第一条" in out
+
+
+def test_read_docs_txt_allowed(ctx, tmp_path):
+    assert "纯文本笔记" in _docs_tool(tmp_path).run(ctx, {"doc": "note.txt"})
+
+
+def test_read_docs_no_arg_lists_files(ctx, tmp_path):
+    out = _docs_tool(tmp_path).run(ctx, {})
+    assert "guide.md" in out and "note.txt" in out
+    # .env 不在白名单里，绝不能出现在可用列表
+    assert ".env" not in out
+
+
+def test_read_docs_missing_returns_candidates(ctx, tmp_path):
+    """读不到时应回可用列表帮模型自愈，而不是一句干巴巴的报错。"""
+    out = _docs_tool(tmp_path).run(ctx, {"doc": "不存在.md"})
+    assert "没有找到" in out
+    assert "guide.md" in out
+
+
+def test_read_docs_blocks_path_traversal(ctx, tmp_path):
+    """../ 跳出 docs 目录后指向 .env：必须拒绝，且不能泄漏内容。
+
+    注意：resolver 会先补 .md 再 resolve，所以这里显式写后缀。
+    """
+    # 在 docs 的上级放一个敏感文件，模拟真实 .env
+    (tmp_path / "secret.md").write_text("TOP_SECRET", encoding="utf-8")
+    out = _docs_tool(tmp_path).run(ctx, {"doc": "../secret.md"})
+    assert "TOP_SECRET" not in out
+    assert "没有找到" in out
+
+
+def test_read_docs_blocks_absolute_path(ctx, tmp_path):
+    target = tmp_path / "outside.md"
+    target.write_text("ABSOLUTE_LEAK", encoding="utf-8")
+    out = _docs_tool(tmp_path).run(ctx, {"doc": str(target)})
+    assert "ABSOLUTE_LEAK" not in out
+
+
+def test_read_docs_rejects_sensitive_suffix(ctx, tmp_path):
+    """docs 里真放了 .env 也必须拒绝——后缀白名单是第二道闸。"""
+    out = _docs_tool(tmp_path).run(ctx, {"doc": ".env"})
+    assert "sk-should-never-be-readable" not in out
+    assert "拒绝读取" in out
+
+
+def test_read_docs_truncates(ctx, tmp_path):
+    from miniagent.tools.read_docs import ReadDocsTool
+
+    docs = tmp_path / "big"
+    docs.mkdir()
+    (docs / "long.md").write_text("字" * 5000, encoding="utf-8")
+    out = ReadDocsTool(docs).run(ctx, {"doc": "long.md", "max_chars": 300})
+    assert "已截断" in out
+    assert len(out) < 800
+
+
+def test_read_docs_missing_dir_does_not_crash(ctx, tmp_path):
+    from miniagent.tools.read_docs import ReadDocsTool
+
+    out = ReadDocsTool(tmp_path / "nowhere").run(ctx, {"doc": "x.md"})
+    assert "没有找到" in out

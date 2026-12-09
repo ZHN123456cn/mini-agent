@@ -40,7 +40,7 @@ def build_runtime(
     runs_dir = Path(runs_dir or cfg.runs_dir)
     data_dir = runs_dir / "data"
 
-    registry, todo_store = build_default_registry(data_dir)
+    registry, todo_store = build_default_registry(data_dir, docs_dir=runs_dir.parent / "docs")
     store = SessionStore(runs_dir / "sessions")
     session = store.open(user_id, session_id)
 
