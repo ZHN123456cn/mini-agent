@@ -4,6 +4,34 @@
 主循环、工具注册与调度、LLM 输出解析、session 持久化、context 装配与压缩全部自行实现，
 唯一的运行时依赖 `httpx` 只用来发 `/chat/completions` 请求。
 
+## 要求核对表
+
+题干每一项 → 代码落点（精确到行号）→ 怎么自己验证一遍。评审只需扫这一张表。
+
+| 题干要求 | 落点 | 怎么验证 |
+|---|---|---|
+| **要求1** 从零完成 | `src/` 全部 18 个文件 | `grep -rE "langchain\|langgraph\|openhands\|autogen" src/` 无结果 |
+| Step1 接收用户输入 | `runtime.py:72` | 空输入直接返回 `error=empty_input`，不进 loop |
+| Step2 判断回复还是调工具 | `parser.py:128` | 三态 `final` / `tool` / `invalid`，11 条解析测试 |
+| Step3 调用工具 | `runtime.py:173` → `registry.py:98` | 查表 → Schema 校验 → 执行 → 异常兜底 |
+| Step4 继续还是返回 | `runtime.py:107` | Observation 回流继续；Final 退出；超限强制收尾 |
+| ≥3 工具、todo 必须 | `tools/` 5 个 | calculator / **todo** / weather / search / read_docs |
+| 工具注册（名称+描述+Schema） | `tools/base.py:10` | `ToolSpec(name, description, parameters)` |
+| LLM 基于 Schema 决策 | `registry.py:94` | Schema 原文拼进 system prompt；`runtime.py` 里工具名出现 **0** 次 |
+| 解析思考/调用/答案 | `parser.py` | `Parsed(thought, tool_name, tool_args, final)` + 5 类容错 |
+| session 独立、可续聊 | `session.py:67` | 双窗口互不可见；重启后历史恢复 |
+| 最大轮次限制 | `runtime.py:198` | 超限强制收尾，`truncated=True`，不抛错 |
+| 记住之前状态 | `session.py:38` + `context.py:119` | 每轮落盘 JSONL，下轮装配回放 |
+| 纯对话追问 | `context.py:119` | 最近 K 轮原文保真，不拆散工具调用与结果 |
+| 带工具的追问 | `runtime.py:107` | 一轮内可连调多个工具，结果回填后再决策 |
+| 哪些信息进 context | `context.py` 四层 | 见「Context 的取舍」 |
+| context 基础压缩 | `context.py:134` | 实测 4892 → 1811 tokens，事实层与最近轮不丢 |
+| 基本异常处理 | `runtime.py` + `registry.py` | 9 类场景，见「异常处理」 |
+| 工具调用 trace | `trace.py:48` + `trace_report.py` | 12 类事件 JSONL + 可读报告，见「可观测性」 |
+| **要求3** 测试用例 | `tests/` | 132 条，覆盖率 94%，断网可跑 |
+
+AI 使用记录（Prompt 与关键决策过程）见 [`AI-LOG.md`](AI-LOG.md)。
+
 ## 快速开始
 
 ### 1. 零依赖体验（不需要 API Key）
@@ -68,8 +96,9 @@ python -m miniagent.trace_report --session w1
                     │  Step4 Observation 回流 or 退出│            │
                     └──────┬───────────────┬──────┘            ▼
                            │               │              tools/*.py
-                    context.py         session.py            (calculator
-                    (四层装配 + 压缩)   (JSONL 落盘)           todo/weather/search)
+                    context.py         session.py        (calculator
+                    (四层装配 + 压缩)   (JSONL 落盘)      todo/weather/
+                           │               │             search/read_docs)
                            │               │
                            ▼               ▼
                       llm.py          trace.py
@@ -86,29 +115,34 @@ python -m miniagent.trace_report --session w1
 6. `final` → 落盘并返回；`invalid` → 纠正一次，再不行降级当答案
 7. 每一步都写进 `trace.jsonl`
 
-## 文件 → 要求 对应表
+## 工具
 
-| 题干要求 | 落点 | 实现要点 |
+五个工具，每个都只声明 `ToolSpec(name, description, parameters)`，并在 `run()` 里实现行为。
+主循环不认识它们中的任何一个——选哪个由模型读 Schema 后自己决定。
+
+| 工具 | 实现要点 | 为什么这么做 |
 |---|---|---|
-| **要求1** 从零完成 | 全部 `src/miniagent/` | 无编排框架；`httpx` 只做传输，解析全部自研 |
-| Step1 接收用户输入 | `cli.py`、`runtime.py::run` | CLI 读一行 → 追加到 session → 进 loop |
-| Step2 判断直接回复还是调工具 | `parser.py` | 解析 `Final Answer:` / `Action:` 两种标记 |
-| Step3 调用工具 | `tools/registry.py::dispatch` | 查表 → JSON Schema 校验 → 执行 → 异常兜底 |
-| Step4 判断继续还是返回 | `runtime.py::_loop` | 有 Observation 继续，有 Final 返回，超轮次强制收尾 |
-| 至少 3 个工具，todo 必须 | `tools/` 下 4 个 | calculator / **todo** / weather / search |
-| 工具注册（名称+描述+Schema） | `tools/base.py`、`registry.py` | `ToolSpec(name, description, parameters)` |
-| LLM 基于 Schema 决策 | `registry.py::to_prompt_block` | Schema 原文（JSON）拼进 system prompt，不做关键词匹配 |
-| 解析思考 / 调用 / 答案 | `parser.py` | `Parsed(kind=final/tool/invalid)` + 5 处容错 |
-| session 独立、可续聊 | `session.py` | 每窗口一个 JSONL；`safe_name()` 防目录穿越 |
-| 最大轮次限制 | `runtime.py` | `max_turns`，超限做一次强制收尾而非抛错 |
-| 记住之前状态 | `session.py` + `context.py` | 历史落盘 + 最近 K 轮原文回放 |
-| 纯对话追问 | `context.py::_recent_messages` | 保真最近 K 轮，且不拆散工具调用与结果 |
-| 带工具的追问 | `runtime.py::_loop` | Observation 回流后再次决策，可连续多轮 |
-| 哪些信息进 context | `context.py` | 四层结构，见下节 |
-| context 基础压缩 | `context.py::maybe_compress` | 超预算 80% 滚动摘要，失败不破坏原状态 |
-| 基本异常处理 | `runtime.py`、`registry.py` | 见「异常处理」一节，9 类场景 |
-| 工具调用 trace | `trace.py`、`trace_report.py` | JSONL 12 类事件 + 可读报告，见「可观测性」 |
-| **要求3** 测试用例 | `tests/` | 122 条用例，剧本化 mock，断网可跑，覆盖率 94% |
+| `calculator` | `ast.parse` 解析表达式树，白名单只放行 `BinOp` / `UnaryOp` / `Constant` | **不用 `eval`**。`__import__('os').system('dir')` 会在 AST 层被判 `不支持的表达式节点: Call`，而非执行后才发现 |
+| `todo` | JSON 落盘，按 `user_id` 存、每条带 `session_id`；编号取 `max+1` | 待办属于人、不属于窗口。写入走 `os.replace` 原子替换，防止写一半崩溃留下坏文件 |
+| `weather` | 7 城市字典，纯 mock，`rstrip("市")` 兼容"成都市" | 未收录城市返回可查列表而不是报错——报错会让模型卡住，列表能让它自己换一个 |
+| `search` | 4 篇内置片段，按分词打分取 top_k（夹在 1–5） | 题目明确允许 mock。返回片段而非整篇，避免一次吃光预算 |
+| `read_docs` | 按文件名读 `docs/` 下的整篇文档 | 与 `search` 配对使用：先搜到候选，再读细节。读文件有三道闸，见下 |
+
+### read_docs 的三道闸
+
+读本地文件是危险操作，因此：
+
+1. **路径白名单**：`resolve()` 之后的路径必须仍在 `docs/` 之内，`../` 与绝对路径都会跳出去被拦
+2. **后缀 + 隐藏文件白名单**：只放行 `.md/.txt/.json/.yaml` 等文本后缀；`.` 开头的文件（`.env`、`.npmrc`）一律拒绝——这类文件名字不带常规后缀，光靠后缀表拦不住
+3. **体积上限**：单次最多返回 8000 字（可调，上限 20000），超出截断并标注，防止一个大文件吃光 context
+
+读不到文件时返回「可用文档：...」而不是干巴巴的报错，模型据此自己挑一个正确的名字继续。
+
+`docs/` 下有三篇本项目自己的文档（架构、上下文策略、工具协议），可以直接拿来试：
+
+```
+帮我读一下 tool-protocol.md，看看失败分几类
+```
 
 ## Context 的取舍：什么进、什么不进
 
@@ -229,14 +263,14 @@ python -m miniagent.trace_report --list                # 有哪些 trace
 
 ## 测试
 
-**122 条用例，覆盖率 94%**（`pytest --cov=miniagent`），全部走 `MockLLM`（按剧本吐预设回复），
+**132 条用例，覆盖率 94%**（`pytest --cov=miniagent`），全部走 `MockLLM`（按剧本吐预设回复），
 **不联网、不需要 API Key**——把 `.env` 删掉也能全绿。
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
 | `test_parser.py` | 15 | JSON 代码块、裸字符串、尾随废话、多行答案、**函数调用式/行内 JSON/反引号**、格式错误 |
 | `test_registry.py` | 24 | 重名、非法标识符、Schema 生成、全部类型分支（含 bool 不算 number/integer）、枚举、多余参数、三类失败分类 |
-| `test_tools.py` | 21 | 四则运算、**注入攻击拒绝**、待办增删查、会话过滤、检索命中与未命中、边界值 |
+| `test_tools.py` | 31 | 四则运算、**注入攻击拒绝**、待办增删查、会话过滤、检索命中与未命中、边界值、**read_docs 的路径穿越与敏感后缀拦截** |
 | `test_runtime.py` | 12 | 直接回答、单工具、一轮双工具、跨轮追问、工具自愈、轮次上限、解析降级、LLM 故障 |
 | `test_context.py` | 12 | 四层装配、窗口裁剪、Observation 配对、压缩触发与事实保留、压缩无收益回滚 |
 | `test_session.py` | 7 | 双窗口隔离、重启续聊、多用户隔离、**中文 session 名不塌陷**、路径穿越防护 |
