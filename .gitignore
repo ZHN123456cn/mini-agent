@@ -1,0 +1,19 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+runs/
+*.log
+.DS_Store
+.pytest_cache/
+
+# 可编辑安装产物
+*.egg-info/
+build/
+dist/
+
+# 覆盖率产物
+.coverage
+coverage.xml
+htmlcov/
