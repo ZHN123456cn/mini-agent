@@ -143,10 +143,21 @@ def parse(text: str) -> Parsed:
         obs = _OBSERVATION_RE.search(answer)
         if obs:
             answer = answer[: obs.start()]
+        answer = answer.strip()
+        if not answer:
+            # 只有 "Final Answer:" 标签、后面一个字都没有。这不是可用答案：
+            # 判成 invalid，让 runtime 走「纠正提示 → 仍失败则降级」，
+            # 而不是返回 ok=True + 空字符串，让用户看到一行空白。
+            return Parsed(
+                kind="invalid",
+                thought=_extract_thought(text),
+                raw=text,
+                note="empty_final",
+            )
         return Parsed(
             kind="final",
             thought=_extract_thought(text),
-            final=answer.strip(),
+            final=answer,
             raw=text,
         )
 

@@ -103,3 +103,17 @@ def test_parse_backticked_tool_name():
     assert p.kind == "tool"
     assert p.tool_name == "weather"
     assert p.tool_args == {"city": "上海"}
+
+
+# ---- 只有标签、没有内容的 Final Answer：曾导致用户收到空白回复 ----
+
+def test_empty_final_answer_is_invalid_not_final():
+    p = parse("Thought: 好了\nFinal Answer:")
+    assert p.kind == "invalid"
+    assert p.note == "empty_final"
+
+
+def test_whitespace_only_final_answer_is_invalid():
+    p = parse("Thought: 好了\nFinal Answer:   \n\n")
+    assert p.kind == "invalid"
+    assert p.note == "empty_final"

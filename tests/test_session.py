@@ -78,6 +78,20 @@ def test_chinese_session_names_do_not_share_file(tmp_path):
     assert store.open("alice", "窗口二").messages[0]["content"] == "来自窗口二"
 
 
+def test_session_name_with_dot_does_not_share_file(tmp_path):
+    """回归：Path.with_suffix 会把 session 名最后一个点之后的部分当扩展名替换掉，
+    于是 "w1.v2" 和 "w1.v3" 都变成 "w1.jsonl"，两个窗口互相串台。
+    """
+    store = SessionStore(tmp_path / "sessions")
+    store.append(store.open("alice", "w1.v2"), "user", "来自 w1.v2")
+    store.append(store.open("alice", "w1.v3"), "user", "来自 w1.v3")
+
+    files = sorted(p.name for p in (tmp_path / "sessions" / "alice").glob("*.jsonl"))
+    assert files == ["w1.v2.jsonl", "w1.v3.jsonl"]
+    assert store.open("alice", "w1.v2").messages[0]["content"] == "来自 w1.v2"
+    assert store.open("alice", "w1.v3").messages[0]["content"] == "来自 w1.v3"
+
+
 def test_list_sessions(tmp_path):
     store = SessionStore(tmp_path / "sessions")
     store.append(store.open("alice", "w1"), "user", "a")

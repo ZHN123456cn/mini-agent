@@ -57,8 +57,11 @@ class SessionStore:
 
     def _paths(self, user_id: str, session_id: str) -> tuple[Path, Path]:
         d = self._dir(user_id)
-        base = d / safe_name(session_id)
-        return base.with_suffix(".jsonl"), base.with_suffix(".meta.json")
+        # 不能用 Path.with_suffix：它会把 session 名里最后一个点之后的部分当成
+        # 扩展名替换掉，于是 "w1.v2" 和 "w1.v3" 都会变成 "w1.jsonl"，
+        # 两个窗口写进同一个文件、互相串台。这里显式拼文件名。
+        name = safe_name(session_id)
+        return d / f"{name}.jsonl", d / f"{name}.meta.json"
 
     def exists(self, user_id: str, session_id: str) -> bool:
         log_path, _ = self._paths(user_id, session_id)
@@ -104,7 +107,7 @@ class SessionStore:
         """压缩后重写消息文件（保留被裁掉的历史在 .archive.jsonl 里，便于复盘）。"""
         log_path, _ = self._paths(session.user_id, session.session_id)
         if log_path.exists():
-            archive = log_path.with_suffix(".archive.jsonl")
+            archive = log_path.with_name(f"{log_path.stem}.archive.jsonl")
             with archive.open("a", encoding="utf-8") as fh:
                 fh.write(log_path.read_text(encoding="utf-8"))
         session.messages = list(messages)

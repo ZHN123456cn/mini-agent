@@ -144,3 +144,23 @@ def test_trace_file_written(make_agent, runs_dir):
     action = next(e for e in events if e["event"] == "action")
     assert action["tool"] == "weather"
     assert action["args"] == {"city": "北京"}
+
+
+def test_empty_final_answer_falls_back_to_correction(make_agent, runs_dir):
+    """回归：曾出现 ok=True + answer="" —— 用户屏幕上只有一行空白。
+
+    根因：模型只输出 "Final Answer:" 标签、后面一个字都没有，parser 仍判成
+    final，runtime 直接把它当成功答案返回。现在应判成 invalid，走纠正路径。
+    """
+    scripts = [
+        "Thought: 好了\nFinal Answer:",
+        "Thought: 补上内容\nFinal Answer: 这是补充后的答案。",
+    ]
+    runtime, llm = make_agent(scripts, runs_dir)
+    result = runtime.run("你好")
+
+    assert result.ok
+    assert result.answer.strip(), "空 Final Answer 不能变成空回答"
+    assert result.answer == "这是补充后的答案。"
+    # 第一轮被判成格式错误，第二次请求里必须带纠正提示
+    assert "格式错误" in llm.calls[1][-1]["content"]

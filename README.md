@@ -19,7 +19,7 @@
 | 工具注册（名称+描述+Schema） | `tools/base.py:10` | `ToolSpec(name, description, parameters)` |
 | LLM 基于 Schema 决策 | `registry.py:94` | Schema 原文拼进 system prompt；`runtime.py` 里工具名出现 **0** 次 |
 | 解析思考/调用/答案 | `parser.py` | `Parsed(thought, tool_name, tool_args, final)` + 5 类容错 |
-| session 独立、可续聊 | `session.py:67` | 双窗口互不可见；重启后历史恢复 |
+| session 独立、可续聊 | `session.py:70` | 双窗口互不可见；重启后历史恢复 |
 | 最大轮次限制 | `runtime.py:198` | 超限强制收尾，`truncated=True`，不抛错 |
 | 记住之前状态 | `session.py:38` + `context.py:119` | 每轮落盘 JSONL，下轮装配回放 |
 | 纯对话追问 | `context.py:119` | 最近 K 轮原文保真，不拆散工具调用与结果 |
@@ -28,7 +28,7 @@
 | context 基础压缩 | `context.py:134` | 实测 4892 → 1811 tokens，事实层与最近轮不丢 |
 | 基本异常处理 | `runtime.py` + `registry.py` | 9 类场景，见「异常处理」 |
 | 工具调用 trace | `trace.py:48` + `trace_report.py` | 12 类事件 JSONL + 可读报告，见「可观测性」 |
-| **要求3** 测试用例 | `tests/` | 132 条，覆盖率 94%，断网可跑 |
+| **要求3** 测试用例 | `tests/` | 136 条，覆盖率 94%，断网可跑 |
 
 AI 使用记录（Prompt 与关键决策过程）见 [`AI-LOG.md`](AI-LOG.md)。
 
@@ -263,17 +263,17 @@ python -m miniagent.trace_report --list                # 有哪些 trace
 
 ## 测试
 
-**132 条用例，覆盖率 94%**（`pytest --cov=miniagent`），全部走 `MockLLM`（按剧本吐预设回复），
+**136 条用例，覆盖率 94%**（`pytest --cov=miniagent`），全部走 `MockLLM`（按剧本吐预设回复），
 **不联网、不需要 API Key**——把 `.env` 删掉也能全绿。
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
-| `test_parser.py` | 15 | JSON 代码块、裸字符串、尾随废话、多行答案、**函数调用式/行内 JSON/反引号**、格式错误 |
+| `test_parser.py` | 17 | JSON 代码块、裸字符串、尾随废话、多行答案、**函数调用式/行内 JSON/反引号**、**空 Final Answer 判 invalid**、格式错误 |
 | `test_registry.py` | 24 | 重名、非法标识符、Schema 生成、全部类型分支（含 bool 不算 number/integer）、枚举、多余参数、三类失败分类 |
 | `test_tools.py` | 31 | 四则运算、**注入攻击拒绝**、待办增删查、会话过滤、检索命中与未命中、边界值、**read_docs 的路径穿越与敏感后缀拦截** |
-| `test_runtime.py` | 12 | 直接回答、单工具、一轮双工具、跨轮追问、工具自愈、轮次上限、解析降级、LLM 故障 |
+| `test_runtime.py` | 13 | 直接回答、单工具、一轮双工具、跨轮追问、工具自愈、轮次上限、解析降级、LLM 故障、**空答案走纠正** |
 | `test_context.py` | 12 | 四层装配、窗口裁剪、Observation 配对、压缩触发与事实保留、压缩无收益回滚 |
-| `test_session.py` | 7 | 双窗口隔离、重启续聊、多用户隔离、**中文 session 名不塌陷**、路径穿越防护 |
+| `test_session.py` | 8 | 双窗口隔离、重启续聊、多用户隔离、**中文 session 名不塌陷**、**带点的 session 名不串台**、路径穿越防护 |
 | `test_llm.py` | 6 | 401/400 不重试、503/429 重试、成功取原始文本、响应结构异常 |
 | `test_trace.py` | 9 | **session_turn/loop_turn 不混用**、run_end 覆盖失败路径、工具失败分类、Observation 不靠字符串嗅探、强制收尾不泄漏裸 ReAct |
 | `test_trace_report.py` | 11 | 报告器 CLI（`--session` / `--list` / `--verbose` / 缺失文件）、坏行容错、旧格式兼容、未知事件不崩 |
@@ -295,6 +295,15 @@ python -m miniagent.trace_report --list                # 有哪些 trace
 这轮变异还找出一个**测试本身的漏洞**：强制收尾那条用例原本只断言「答案不含 `Action:`」，
 但答案变成空字符串时也能通过——因为它把结尾提示语里的文字也算进去了。
 现在改成剥掉提示语后断言答案主体长度，才真正钉住行为。
+
+### 修完 bug 之后，再验证一次测试真的在守
+
+后来逐行读代码又找出两处「测试全绿、行为是错的」缺陷（空 `Final Answer:` 返回空回复；
+`w1.v2` 与 `w1.v3` 写进同一个文件）。修完把两处修复各自回退一遍做变异测试：
+**新加的 4 条用例全部变红，恢复后 136 条全绿。**
+
+这一步是必要的——否则「我加了测试」和「测试真的能拦住这个 bug」是两件事。
+详见 [`AI-LOG.md`](AI-LOG.md) 的 2026-12-10 记录。
 
 ## 依赖边界
 
